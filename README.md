@@ -247,7 +247,7 @@ text), leaves the state file untouched, and **`--force` cannot bypass** it.
 
 ## Events mirror contract (MM-020c)
 
-Shared box JSONL of sanitized `NetworkEvent` lines (see `docs/MM-020-audit.md` §6.1)
+Shared box JSONL of sanitized `NetworkEvent` lines
 is mirrored as one overwritten `events.jsonl` on branch **`data/events`**
 (**never `main`**), with **7-day retention**, dedupe by `id`, and the same
 flush / SEC-MM010-1 secret rules as MM-010.

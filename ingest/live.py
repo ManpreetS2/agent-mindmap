@@ -700,7 +700,8 @@ class LiveDaemon:
                 source_url=self.ledger_source_url,
                 bots=self.bots,
             )
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
+            # A writer can be caught halfway through a multi-byte character.
             msg = f"ledger read failed: {type(exc).__name__}"
             self._append_error(msg)
             with self._lock:
@@ -792,13 +793,29 @@ class LiveDaemon:
         return changed
 
     def poll_ledger_once(self) -> bool:
-        """Read ledger; return True if fingerprint changed."""
+        """Read ledger; return True when the activity snapshot should rebuild.
+
+        That is when the content changed, or when ``meta.ledger`` did: an outage
+        or a recovery with unchanged content must also reach the snapshot.
+        """
         if self.demo_mode:
             return False
         now = _iso_now(self.clock)
+        prev_status = self._meta_ledger
         if self.ledger_source == "gh":
-            return self._poll_ledger_from_gh(now)
-        return self._poll_ledger_from_path(now)
+            changed = self._poll_ledger_from_gh(now)
+        else:
+            changed = self._poll_ledger_from_path(now)
+        return changed or self._meta_ledger != prev_status
+
+    def _guarded(self, step: Callable[..., bool], **kwargs: Any) -> bool:
+        """Poll-thread only: one failing step must not end live updates."""
+        try:
+            return step(**kwargs)
+        except Exception as exc:  # noqa: BLE001
+            name = getattr(step, "__name__", "step").removesuffix("_once")
+            self._append_error(f"{name} failed: {type(exc).__name__}")
+            return False
 
     def poll_github_once(self) -> bool:
         """Poll GitHub; return True when the activity snapshot should rebuild.
@@ -953,10 +970,10 @@ class LiveDaemon:
         while self._refresh_pending.is_set():
             self._refresh_pending.clear()
 
-    def _run_refresh_cycle(self) -> None:
+    def _run_refresh_cycle(self) -> bool:
         """Poll-thread only: full poll cycle + forced rebuild."""
         self.run_poll_cycle()
-        self.maybe_rebuild(force=True)
+        return self.maybe_rebuild(force=True)
 
     def start_polling(self) -> None:
         if self.demo_mode:
@@ -971,22 +988,22 @@ class LiveDaemon:
             while not self._stop.is_set():
                 now = self.clock()
                 if now >= next_ledger:
-                    changed = self.poll_ledger_once()
+                    changed = self._guarded(self.poll_ledger_once)
                     next_ledger = now + self.ledger_poll_sec
                     if changed:
-                        self.maybe_rebuild()
+                        self._guarded(self.maybe_rebuild)
                 if now >= next_gh:
-                    changed = self.poll_github_once()
+                    changed = self._guarded(self.poll_github_once)
                     next_gh = now + self.gh_poll_sec
                     if changed:
-                        self.maybe_rebuild()
+                        self._guarded(self.maybe_rebuild)
                 if now >= next_events:
-                    events_changed = self.poll_events_once()
+                    events_changed = self._guarded(self.poll_events_once)
                     next_events = now + self.events_poll_sec
                     if events_changed:
-                        self.maybe_rebuild()
+                        self._guarded(self.maybe_rebuild)
                 if self._activity_bytes is None:
-                    self.maybe_rebuild()
+                    self._guarded(self.maybe_rebuild)
                 wait = min(
                     max(0.0, next_ledger - self.clock()),
                     max(0.0, next_gh - self.clock()),
@@ -1006,7 +1023,7 @@ class LiveDaemon:
                     break
                 if woke_refresh:
                     self._drain_refresh_wake()
-                    self._run_refresh_cycle()
+                    self._guarded(self._run_refresh_cycle)
                     continue
 
         self._poll_thread = threading.Thread(target=loop, name="mindmap-poll", daemon=True)
