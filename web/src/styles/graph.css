@@ -323,9 +323,9 @@
   box-shadow: inset 0 0 48px -24px color-mix(in srgb, hsl(187 92% 55%) 22%, transparent);
 }
 
-/* React Flow 13 gives the control buttons their own text color; keep ours. */
+/* The buttons are white, so their icons need a dark color (ours is near white). */
 .agent-graph .react-flow__controls-button {
-  color: inherit;
+  color: #1f2937;
 }
 
 .group-frame-layer {
