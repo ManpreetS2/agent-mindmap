@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0.0",
+  "description": "Current organization. Project Manager is one identity in both working groups. Retired bots stay in bots.json for attribution and are not members here.",
+  "groups": [
+    {
+      "id": "owner",
+      "label": "Owner",
+      "members": ["manpreet"]
+    },
+    {
+      "id": "radar",
+      "label": "Project Radar",
+      "members": ["project-manager", "scout", "advocate", "skeptic"]
+    },
+    {
+      "id": "hq",
+      "label": "Engineering HQ",
+      "members": [
+        "project-manager",
+        "bug-hunter",
+        "engineering-researcher",
+        "experiment-designer",
+        "technical-tutor"
+      ]
+    }
+  ]
+}
