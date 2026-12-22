@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -147,8 +148,8 @@ STRUCTURED_RE = STRUCTURED_ISO_RE
 # Stands in for secret text. Carries the line number, so that event ids differ
 # between hidden lines without being derived from what was hidden.
 _HIDDEN_MARK_RE = re.compile(r"\[mindmap-hidden:\d+\]")
-# Lines that start a new entry, so cannot be part of a private key body.
-_ENTRY_START_RE = re.compile(r"\s*(?:\||#|- \d{4}-)")
+# Lines that start a new entry, row or heading. A secret does not run into one.
+_ENTRY_START_RE = re.compile(r"^[ \t]*(?:\||#{1,6}[ \t]|[-*][ \t])", re.MULTILINE)
 
 
 @dataclass
@@ -420,22 +421,50 @@ def resolve_target_from_text(
 
 
 def _ledger_secret_regions(text: str) -> list[tuple[int, int]]:
-    """Secret stretches of the ledger, including the body of a private key."""
+    """
+    Secret stretches of the ledger, sorted and not overlapping.
+
+    Each entry is searched with its continuation lines only, so that prose such
+    as "standard bearer" cannot reach into the next one. An entry that holds a
+    secret is caught by its own search.
+    """
+    starts = sorted({0, *(m.start() for m in _ENTRY_START_RE.finditer(text))})
+    found: list[tuple[int, int]] = []
+    key_end = 0
+    for begin, stop in zip(starts, [*starts[1:], len(text)]):
+        for kind, start, end in _secret_regions(text[begin:stop]):
+            start, end = start + begin, end + begin
+            if kind == "private_key":
+                if start < key_end:  # a header inside a body already taken
+                    end = key_end
+                else:
+                    end = key_end = _private_key_end(text, end)
+            found.append((start, end))
     regions: list[tuple[int, int]] = []
-    for kind, start, end in _secret_regions(text):
-        if kind == "private_key":
-            # The body follows the header on lines that match nothing themselves.
-            header_line = re.compile(r"[^\n]*").match(text, end)
-            end = header_line.end()
-            if "-----END" not in text[start:end]:
-                for line in text[end:].splitlines(keepends=True)[1:]:
-                    if _ENTRY_START_RE.match(line):
-                        break
-                    end = text.index(line, end) + len(line.rstrip())
-                    if "-----END" in line:
-                        break
-        regions.append((start, end))
+    for start, end in sorted(found):
+        if regions and start < regions[-1][1]:
+            regions[-1] = (regions[-1][0], max(end, regions[-1][1]))
+        else:
+            regions.append((start, end))
     return regions
+
+
+def _private_key_end(text: str, header_end: int) -> int:
+    """The body follows its header on lines that match nothing themselves."""
+    line_re = re.compile(r"[^\n]*")
+    first = line_re.match(text, header_end)
+    end = position = first.end()
+    if "-----END" in first.group():
+        return end
+    while position < len(text):
+        line = line_re.match(text, position + 1)
+        if _ENTRY_START_RE.match(text, line.start()):
+            break
+        end = line.start() + len(line.group().rstrip())
+        if "-----END" in line.group():
+            break
+        position = line.end()
+    return end
 
 
 def scrub_ledger_text(text: str, bots: list[dict[str, Any]] | None = None) -> str:
@@ -452,8 +481,12 @@ def scrub_ledger_text(text: str, bots: list[dict[str, Any]] | None = None) -> st
     aliases = _alias_map(bot_list)
     names = {b["id"]: b["display_name"] for b in bot_list}
 
+    region_starts = [r_start for r_start, _ in regions]
+
     def hit(start: int, end: int) -> bool:
-        return any(start < r_end and end > r_start for r_start, r_end in regions)
+        # Regions do not overlap: only the last one starting before ``end`` counts.
+        i = bisect_left(region_starts, end) - 1
+        return i >= 0 and regions[i][1] > start
 
     def outside(start: int, end: int) -> str:
         return "".join(" " if hit(i, i + 1) else text[i] for i in range(start, end))
@@ -561,7 +594,8 @@ def scrub_ledger_text(text: str, bots: list[dict[str, Any]] | None = None) -> st
                 shown += f" {mark}"
             out.append(shown + newline)
             continue
-        continued = any(r_start < start < r_end for r_start, r_end in regions)
+        i = bisect_left(region_starts, start) - 1
+        continued = i >= 0 and regions[i][1] > start
         if continued and not _ENTRY_START_RE.match(content):
             out.append(newline)  # the rest of a secret already marked above
             continue

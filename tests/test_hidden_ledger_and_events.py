@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -15,7 +16,7 @@ from ingest.attribute import load_bots
 from ingest.events_fetch import EVENTS_API_PATH, EventsFetcher
 from ingest.github_poller import ETagCache, GhResponse
 from ingest.ledger_fetch import LEDGER_API_PATH, LedgerFetcher
-from ingest.ledger_parser import event_id, parse_ledger
+from ingest.ledger_parser import event_id, parse_ledger, scrub_ledger_text
 from ingest.live import LiveDaemon, create_http_server
 
 HIDDEN = "hidden: may contain a secret"
@@ -211,3 +212,80 @@ def test_line_with_only_the_event_type_hidden_is_still_marked() -> None:
     line = "- 2026-10-19 8:45 PM PDT | DEV 1 | a@example.com | MM-001 | hi"
     event = parse_ledger(line).events[0]
     assert (event["raw"], event["actor"], event["task_id"]) == (HIDDEN, "dev-1", "MM-001")
+
+
+ENTRY = "- 2026-10-19 8:46 PM PDT Director: PASS MM-002 agent-mindmap PR #9"
+ROW = "| MM-001 | MINDMAP: clean | DEV 1 | m | x | DONE | PR #7 |"
+NOTE = "- 2026-10-19 8:45 PM PDT Director: "
+
+
+@pytest.mark.parametrize("gap", ["\n", "\n\n", "\r\n"])
+@pytest.mark.parametrize(
+    "before",
+    [
+        NOTE + "she is our standard bearer",
+        NOTE + "the standard bearer of these:",
+        NOTE + "bearer of x=",
+        NOTE + "set the Authorization:",
+        NOTE + "rotate the bearer token",
+        "Authorization:",
+        "standard bearer",
+    ],
+)
+@pytest.mark.parametrize("after", [ENTRY, ROW, "- loose bullet MM-003", "## Heading"])
+def test_a_clean_next_entry_is_kept(before: str, gap: str, after: str) -> None:
+    parsed = parse_ledger(f"{before}{gap}{after}")
+    assert after in scrub_ledger_text(f"{before}{gap}{after}")
+    if after == ROW:
+        assert [t["id"] for t in parsed.tasks] == ["MM-001"]
+    elif after == ENTRY:
+        assert ENTRY in [e["raw"] for e in parsed.events]
+
+
+def test_next_entry_with_its_own_secret_is_still_hidden() -> None:
+    text = f"{NOTE}standard bearer\n{ENTRY} ask alice@example.com\n"
+    assert "alice" not in scrub_ledger_text(text)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\n\n"])
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Authorization: Basic",
+        "Authorization: token",
+        "Authorization: Bearer",
+        "Authorization:\nBasic",
+        "Authorization: ApiKey",
+        "Bearer token",
+    ],
+)
+@pytest.mark.parametrize("prefix", ["", NOTE, "- 2026-10-19 8:45 PM PDT | DEV 1 | note | MM-1 | "])
+def test_wrapped_value_is_hidden(prefix: str, header: str, newline: str) -> None:
+    value = "aHVudGVyMjpjYW5hcnk="
+    text = f"{prefix}{header}\n{value}\n{ENTRY}\n".replace("\n", newline)
+    parsed = parse_ledger(text)
+    assert value not in scrub_ledger_text(text) + repr(parsed)
+    assert ENTRY in [e["raw"] for e in parsed.events]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        NOTE + "mail a@example.com",
+        "Authorization: x=",
+        "-----BEGIN PRIVATE KEY-----",
+        "Bearer abc " * 3,
+    ],
+)
+def test_scrub_time_grows_linearly(line: str) -> None:
+    def seconds(count: int) -> float:
+        text = f"{line}\n" * count
+        best = float("inf")
+        for _ in range(3):
+            start = time.process_time()
+            scrub_ledger_text(text)
+            best = min(best, time.process_time() - start)
+        return best
+
+    # Eight times the input: about 8x when linear, about 64x when quadratic.
+    assert seconds(4000) < 24 * seconds(500) + 0.05
