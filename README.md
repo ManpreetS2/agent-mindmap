@@ -162,6 +162,7 @@ make live
 - Poll intervals: `--ledger-poll-sec` / `--gh-poll-sec`, or `MINDMAP_LEDGER_POLL_SEC` / `MINDMAP_GH_POLL_SEC` (defaults 30s / 60s).
 - Endpoints: `/` (static `web/dist`), `/activity.json` (ETag + `If-None-Match` → 304), `/healthz` (poll timestamps + errors).
 - GitHub: same read-only `gh api` allowlist as ingest; no tokens stored or logged.
+- Secret filter: a PR event whose text looks like it may contain a secret is shown as `hidden: may contain a secret`, and counted as `hidden_events` in `/healthz`. The text is scrubbed from GitHub responses before they are cached.
 - macOS autostart: use **Run on a Mac (MM-020-OPS)** above (`./scripts/start-mac.sh` for manual runs; `./scripts/install-launchagent.sh` for launchd). The plist invokes `scripts/start-mac.sh`, which creates a hash-locked `.venv`, builds `web/dist` when needed, and enforces Python **3.12+** before `ingest.live` starts.
 
 ---

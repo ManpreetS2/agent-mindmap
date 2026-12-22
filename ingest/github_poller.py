@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from .actor_resolve import resolve_pr_lane_actor
+from .actor_resolve import resolve_pr_lane_actor, signature_at_start
 from .attribute import (
     extract_task_id,
     extract_verdict,
@@ -48,6 +48,10 @@ LINK_NEXT_RE = re.compile(r'<([^>]+)>\s*;\s*rel="next"', re.IGNORECASE)
 # Director / SEC: PR-lane NetworkEvent summaries (MM-020e).
 SUMMARY_MAX_CHARS = 240
 PR_LANE_TYPES = frozenset({"pr_opened", "pr_updated", "verdict", "note", "merged"})
+# Shown in place of text the secret filter refuses (#58).
+HIDDEN_SUMMARY = "hidden: may contain a secret"
+# Stands in for such text in fetched and cached GitHub data.
+_HIDDEN_MARK = "[mindmap-hidden]"
 GITHUB_PROVENANCE = "github-verified"
 AGENT_REPORTED_PROVENANCE = "agent-reported"
 UNKNOWN_SENDER = "UNKNOWN"
@@ -262,6 +266,86 @@ class ETagCache:
         atomic_write_text(self.index_path, index_text)
 
 
+def _is_secret_text(text: str) -> bool:
+    return _looks_like_secret(text) or _looks_like_secret(" ".join(text.split()))
+
+
+def _scrub_text(text: str, bots: list[dict[str, Any]], *, key: str = "") -> str:
+    """
+    Replace secret-like ``text``, keeping only what attribution needs: a leading
+    roster signature, the verdict word, and a task id from an unaffected line.
+    """
+    if not _is_secret_text(text):
+        return text
+    lines = text.split("\n")
+    # Commit messages: only the subject is shown, so keep it when it is clean
+    # (a Co-Authored-By trailer must not hide the commit).
+    if key == "message" and lines[0].strip() and not _is_secret_text(lines[0]):
+        return lines[0]
+
+    from tools.secret_scan import find_secrets
+
+    # A key body follows its header on lines that match nothing themselves.
+    if "private_key" in find_secrets(" ".join(text.split())):
+        return _HIDDEN_MARK
+    parts = [_HIDDEN_MARK]
+    bot_id, _method = signature_at_start(text, bots)
+    if bot_id:
+        aliases = [str(a) for b in bots if b["id"] == bot_id for a in b["aliases"]]
+        start = text.lstrip()
+        matched = [a for a in aliases if a.startswith("~") and start.startswith(a)]
+        parts.insert(0, max(matched, key=len))
+    verdict = extract_verdict(text)
+    if verdict:
+        parts.append(verdict)
+    for prev, line in zip([""] + lines, lines):
+        # "Bearer" / "Authorization:" can end one line and the value start the next.
+        if _is_secret_text(f"{prev}\n{line}"):
+            continue
+        task_id = extract_task_id(line)
+        if task_id:
+            parts.append(task_id)
+            break
+    return " ".join(parts)
+
+
+def _scrub(data: Any, bots: list[dict[str, Any]], *, key: str = "") -> Any:
+    """Apply ``_scrub_text`` to every string in a GitHub JSON payload."""
+    if isinstance(data, str):
+        return _scrub_text(data, bots, key=key)
+    if isinstance(data, list):
+        return [_scrub(v, bots) for v in data]
+    if isinstance(data, dict):
+        return {k: _scrub(v, bots, key=k) for k, v in data.items()}
+    return data
+
+
+def _scrub_cache(cache: ETagCache, bots: list[dict[str, Any]]) -> None:
+    """Rewrite bodies cached before scrubbing (or under fewer filter rules)."""
+    from tools.atomic_write import atomic_write_text
+    from tools.secret_scan import secret_kinds
+
+    rules = list(secret_kinds())
+    entries = cache._index.get("entries", {})
+    if not entries or cache._index.get("scrubbed") == rules:
+        return
+    for key, entry in list(entries.items()):
+        if "/contents/" in key:  # ledger / events caches are not GitHub PR data
+            continue
+        try:
+            etag, body = cache.get(key)
+        except ValueError:  # unreadable body: drop it and fetch again
+            (cache.bodies_dir / entry["body_file"]).unlink()
+            del entries[key]
+            continue
+        if body is not None:
+            cache.put(key, etag, _scrub(body, bots))
+    cache._index["scrubbed"] = rules
+    atomic_write_text(
+        cache.index_path, json.dumps(cache._index, indent=2, sort_keys=True) + "\n"
+    )
+
+
 def _parse_gh_include(raw: str) -> GhResponse:
     """Parse `gh api --include` output into status, headers, body."""
     text = raw.replace("\r\n", "\n")
@@ -357,6 +441,7 @@ class GitHubPoller:
         self.repos = repos
         self.cache = ETagCache(cache_dir or (_repo_root() / "ingest" / ".cache"))
         self.bots = bots if bots is not None else load_bots()
+        _scrub_cache(self.cache, self.bots)
         self.runner = runner or default_gh_runner
         self.status_304_count = 0
         self.request_count = 0
@@ -441,7 +526,8 @@ class GitHubPoller:
             return resp, cached_body
 
         try:
-            data = json.loads(resp.body)
+            # Scrubbed here so secret text is never cached or kept in events.
+            data = _scrub(json.loads(resp.body), self.bots)
         except json.JSONDecodeError:
             self._errors.append(f"invalid JSON for {api_path}")
             return resp, cached_body
@@ -860,13 +946,16 @@ def _event(
     repo: str | None = None,
 ) -> dict[str, Any] | None:
     """
-    Build one activity Event, or None if ``raw`` is refused.
+    Build one activity Event, or None if ``raw`` is empty.
 
     QA-MM020e-1 / QA-MM020e-2: every ``raw`` value is passed through
-    ``sanitize_pr_summary`` before storage. Secrets / empty → drop (None);
-    callers must skip None via ``_append_unique``.
+    ``sanitize_pr_summary`` before storage. Secrets are never stored: the event
+    keeps ``HIDDEN_SUMMARY`` instead. Empty → drop (None); callers must skip
+    None via ``_append_unique``.
     """
     safe_raw = sanitize_pr_summary(raw)
+    if _HIDDEN_MARK in raw or (safe_raw is None and raw.strip()):
+        safe_raw = HIDDEN_SUMMARY
     if safe_raw is None:
         return None
 
@@ -1022,7 +1111,7 @@ def _append_unique(
     seen: set[str],
     evt: dict[str, Any] | None,
 ) -> None:
-    """Append ``evt`` if non-None and id not yet seen (skips dropped secrets)."""
+    """Append ``evt`` if non-None and id not yet seen (skips empty events)."""
     if evt is None:
         return
     eid = evt["id"]

@@ -41,6 +41,7 @@ from .build import (
 )
 from .edges import derive_edges
 from .github_poller import (
+    HIDDEN_SUMMARY,
     GhRunner,
     GitHubPollResult,
     build_pr_lane_events,
@@ -346,6 +347,7 @@ class HealthState:
     github_status: str = "never_run"
     network_event_count: int = 0
     dropped_network_events: int = 0
+    hidden_events: int = 0
     errors: list[str] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
@@ -360,6 +362,7 @@ class HealthState:
             "github_status": self.github_status,
             "network_event_count": self.network_event_count,
             "dropped_network_events": self.dropped_network_events,
+            "hidden_events": self.hidden_events,
             "errors": list(self.errors),
         }
 
@@ -376,6 +379,8 @@ def _fingerprint_github(gh: GitHubPollResult) -> str:
     payload = {
         "meta": gh.meta_github,
         "events": [e.get("id") for e in gh.events],
+        # An edit can hide a comment without changing its id.
+        "hidden": [e.get("id") for e in gh.events if e.get("raw") == HIDDEN_SUMMARY],
         "errors": gh.errors,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -553,6 +558,7 @@ class LiveDaemon:
 
     def health(self) -> HealthState:
         with self._lock:
+            gh = self._gh or self._last_good_gh
             return HealthState(
                 mode=self.server_mode(),
                 last_ledger_poll=self._health.last_ledger_poll,
@@ -564,6 +570,9 @@ class LiveDaemon:
                 github_status=self._health.github_status,
                 network_event_count=self._event_log.count(),
                 dropped_network_events=self._event_log.dropped_count(),
+                hidden_events=sum(
+                    e.get("raw") == HIDDEN_SUMMARY for e in (gh.events if gh else [])
+                ),
                 errors=list(self._health.errors),
             )
 
