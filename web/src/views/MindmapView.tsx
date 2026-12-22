@@ -6,6 +6,7 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { flushSync } from "react-dom";
 import type { Activity, Node } from "@shared/types";
 import { AgentGraph } from "../components/AgentGraph";
 import { DetailPanel } from "../components/DetailPanel";
@@ -146,6 +147,23 @@ export function MindmapView({
   const onClearNodeDetail = useCallback(() => {
     setSelectedNodeId(null);
   }, []);
+
+  // At phone width the details render below the whole list, off screen. Only
+  // the user's own tap or key press calls this, so live updates never scroll.
+  const onSelectListRow = useCallback(
+    (id: string) => {
+      flushSync(() => onOpenNodeDetail(id));
+      if (!narrow) return;
+      const reduced = window.matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches;
+      document.querySelector(".detail-panel")?.scrollIntoView({
+        behavior: reduced ? "instant" : "smooth",
+        block: "start",
+      });
+    },
+    [narrow, onOpenNodeDetail],
+  );
 
   const onTaskIdClick = useCallback((taskId: string) => {
     setHighlightedTaskId((prev) => (prev === taskId ? null : taskId));
@@ -316,10 +334,7 @@ export function MindmapView({
             <ListView
               activity={activity}
               selectedNodeId={selectedNodeId}
-              onSelectNode={(id) => {
-                if (id) onOpenNodeDetail(id);
-                else onClearNodeDetail();
-              }}
+              onSelectNode={onSelectListRow}
             />
             {selectedNode && (
               <DetailPanel
