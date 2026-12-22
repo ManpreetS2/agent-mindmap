@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .github_poller import ETagCache, GhResponse, GhRunner, default_gh_runner
+from .ledger_parser import scrub_ledger_text
 
 LEDGER_REPO = "ManpreetS2/agent-mindmap"
 LEDGER_FILE = "ledger.md"
@@ -71,6 +72,10 @@ class LedgerFetcher:
 
     def fetch(self) -> LedgerFetchResult:
         etag, cached = self.cache.get(LEDGER_API_PATH)
+        # Rewrite a body cached before scrubbing, whatever GitHub answers now.
+        if isinstance(cached, str) and (clean := scrub_ledger_text(cached)) != cached:
+            cached = clean
+            self.cache.put(LEDGER_API_PATH, etag, cached)
         args = [LEDGER_API_PATH]
         if etag:
             args.extend(["-H", f"If-None-Match: {etag}"])
@@ -122,7 +127,7 @@ class LedgerFetcher:
             if not isinstance(data, dict):
                 raise ValueError("contents payload is not an object")
             _assert_allowlisted_contents(data)
-            text = _decode_contents_payload(data)
+            text = scrub_ledger_text(_decode_contents_payload(data))
         except Exception as exc:  # noqa: BLE001
             return LedgerFetchResult(
                 text=None,

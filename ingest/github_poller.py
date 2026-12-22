@@ -271,11 +271,11 @@ def _is_secret_text(text: str) -> bool:
     return _looks_like_secret(text) or _looks_like_secret(" ".join(text.split()))
 
 
-def _task_id_outside_secrets(text: str) -> str | None:
-    """First task id in ``text`` that is clearly not part of a secret."""
+def _secret_regions(text: str) -> list[tuple[str, int, int]]:
+    """``(kind, start, end)`` of every stretch of ``text`` that may be secret."""
     from tools.secret_scan import secret_spans
 
-    regions: list[tuple[int, int]] = []
+    regions: list[tuple[str, int, int]] = []
     for kind, start, end in secret_spans(text):
         while start and not text[start - 1].isspace():
             start -= 1
@@ -292,9 +292,15 @@ def _task_id_outside_secrets(text: str) -> str | None:
         else:
             while end < len(text) and not text[end].isspace():
                 end += 1
-        regions.append((start, end))
+        regions.append((kind, start, end))
+    return regions
+
+
+def _task_id_outside_secrets(text: str) -> str | None:
+    """First task id in ``text`` that is clearly not part of a secret."""
+    regions = _secret_regions(text)
     for m in TASK_ID_RE.finditer(text):
-        if all(m.end() <= start or m.start() >= end for start, end in regions):
+        if all(m.end() <= start or m.start() >= end for _, start, end in regions):
             return m.group(1)
     return None
 
