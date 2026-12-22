@@ -143,13 +143,28 @@ export function createSseTransport(
       let sseRetryTimer: ReturnType<typeof setTimeout> | undefined;
       let sseBackoffMs = sseRetryInitialMs;
 
+      // Snapshots are only announced when they change, so a failed refetch
+      // must be retried, and a late older response must not replace a newer one.
+      let requested = 0;
+      let applied = 0;
+      let refetchRetryTimer: ReturnType<typeof setTimeout> | undefined;
+      let refetchRetryMs = refetchMinMs;
+
       const refetch = () => {
+        clearTimeout(refetchRetryTimer);
+        const request = ++requested;
         void loadActivity(activityUrl, fetchImpl)
           .then((data) => {
-            if (!cancelled) onData(data);
+            if (cancelled || request < applied) return;
+            applied = request;
+            refetchRetryMs = refetchMinMs;
+            onData(data);
           })
           .catch(() => {
-            /* keep last good snapshot */
+            // Keep the last good snapshot. The poll fallback retries by itself.
+            if (cancelled || fellBack || request !== requested) return;
+            refetchRetryTimer = setTimeout(refetch, refetchRetryMs);
+            refetchRetryMs = Math.min(refetchRetryMs * 2, intervalMs);
           });
       };
 
@@ -171,6 +186,7 @@ export function createSseTransport(
 
       const dispose = () => {
         cancelled = true;
+        clearTimeout(refetchRetryTimer);
         clearSseRetry();
         closePendingReconnect();
         if (source) {
@@ -184,6 +200,8 @@ export function createSseTransport(
       const startPollFallback = () => {
         if (cancelled || fellBack) return;
         fellBack = true;
+        clearTimeout(refetchRetryTimer);
+        applied = ++requested; // Poll data replaces any refetch still in flight.
         onSseConnectionChange?.(false);
         if (source) {
           source.close();

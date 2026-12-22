@@ -343,3 +343,91 @@ describe("QA-MM020e-7 unsubscribe cleanup", () => {
     vi.useRealTimers();
   });
 });
+
+describe("SSE refetch while connected", () => {
+  const snapshot = (generatedAt: string) =>
+    new Response(JSON.stringify({ ...sample, generated_at: generatedAt }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+
+  function connect(fetchImpl: typeof fetch) {
+    FakeEventSource.instances = [];
+    const seen: string[] = [];
+    const stop = createSseTransport({
+      fetchImpl,
+      refetchMinMs: 100,
+      EventSourceImpl: FakeEventSource as unknown as typeof EventSource,
+    }).subscribe!((data) => seen.push(data.generated_at));
+    const es = FakeEventSource.instances[0];
+    es.emitOpen();
+    return { es, seen, stop };
+  }
+
+  it("retries a failed refetch so the change is not lost", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce(new Response("busy", { status: 503 }))
+      .mockImplementation(async () => snapshot("new"));
+    const { es, seen, stop } = connect(fetchImpl as unknown as typeof fetch);
+    es.emitActivity();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(seen).toEqual(["new"]);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("ignores an older response that arrives after a newer one", async () => {
+    vi.useFakeTimers();
+    let releaseOld!: (r: Response) => void;
+    const fetchImpl = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => (releaseOld = r)))
+      .mockImplementation(async () => snapshot("new"));
+    const { es, seen, stop } = connect(fetchImpl as unknown as typeof fetch);
+    es.emitActivity();
+    await vi.advanceTimersByTimeAsync(200);
+    es.emitActivity();
+    await vi.advanceTimersByTimeAsync(200);
+    releaseOld(snapshot("old"));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(seen).toEqual(["new"]);
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("ignores a late refetch once poll fallback has taken over", async () => {
+    vi.useFakeTimers();
+    let releaseOld!: (r: Response) => void;
+    const fetchImpl = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => (releaseOld = r)))
+      .mockImplementation(async () => snapshot("new"));
+    const { es, seen, stop } = connect(fetchImpl as unknown as typeof fetch);
+    es.emitActivity();
+    es.emitError();
+    await vi.advanceTimersByTimeAsync(10_000);
+    releaseOld(snapshot("old"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toContain("new");
+    expect(seen).not.toContain("old");
+    stop();
+    vi.useRealTimers();
+  });
+
+  it("stops retrying after unsubscribe", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi.fn().mockRejectedValue(new Error("down"));
+    const { es, stop } = connect(fetchImpl as unknown as typeof fetch);
+    es.emitActivity();
+    await vi.advanceTimersByTimeAsync(150);
+    stop();
+    const calls = fetchImpl.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchImpl).toHaveBeenCalledTimes(calls);
+    vi.useRealTimers();
+  });
+});

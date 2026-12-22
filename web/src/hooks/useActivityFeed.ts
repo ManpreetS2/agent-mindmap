@@ -29,6 +29,7 @@ export function useActivityFeed(
   >(() => new Set());
   const [retryToken, setRetryToken] = useState(0);
   const activityRef = useRef<Activity | null>(null);
+  const liveCountRef = useRef(0);
 
   const applyNext = useCallback((next: Activity) => {
     const prev = activityRef.current;
@@ -48,10 +49,12 @@ export function useActivityFeed(
 
   useEffect(() => {
     let cancelled = false;
+    const liveCountAtStart = liveCountRef.current;
     transport
       .fetch()
       .then((data) => {
-        if (!cancelled) applyNext(data);
+        // A live snapshot that arrived while this request was out is newer.
+        if (!cancelled && liveCountRef.current === liveCountAtStart) applyNext(data);
       })
       .catch((e: unknown) => {
         if (cancelled || activityRef.current) return;
@@ -65,6 +68,7 @@ export function useActivityFeed(
   useEffect(() => {
     if (!transport.subscribe) return;
     return transport.subscribe((data) => {
+      liveCountRef.current += 1;
       applyNext(data);
     });
   }, [transport, applyNext]);

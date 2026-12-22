@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Activity } from "@shared/types";
 import { useActivityFeed } from "../hooks/useActivityFeed";
@@ -40,6 +40,25 @@ describe("useActivityFeed", () => {
     await waitFor(() =>
       expect(result.current.activity?.generated_at).toBe("2026-10-20T12:00:05Z"),
     );
+  });
+
+  it("does not let a slow first fetch overwrite a newer live snapshot", async () => {
+    let releaseFirst: (value: Activity) => void = () => undefined;
+    let push: (value: Activity) => void = () => undefined;
+    const first = new Promise<Activity>((resolve) => (releaseFirst = resolve));
+    const transport: ActivityTransport = {
+      kind: "sse",
+      fetch: () => first,
+      subscribe: (onData) => {
+        push = onData;
+        return () => undefined;
+      },
+    };
+    const { result } = renderHook(() => useActivityFeed(transport));
+    push({ ...sample, generated_at: "2026-10-20T12:00:05Z" });
+    await waitFor(() => expect(result.current.activity).not.toBeNull());
+    await act(async () => releaseFirst(sample));
+    expect(result.current.activity?.generated_at).toBe("2026-10-20T12:00:05Z");
   });
 
   it("subscribes even when the first fetch fails", async () => {
