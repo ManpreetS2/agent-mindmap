@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/ManpreetS2/agent-mindmap/schema/activity.schema.json",
   "title": "MINDMAP activity snapshot",
-  "description": "activity.json: ledger + GitHub ingest output for the agent-activity dashboard",
+  "description": "activity.json: ledger + GitHub ingest output for the agent-activity dashboard. MM-020a: schema_version 1.1.0 adds message edges, required provenance on events (filled for legacy via migrate), optional recipients/groups; 1.0.0 fixtures remain valid on disk and gain provenance through migration.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -19,7 +19,8 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "1.0.0"
+      "enum": ["1.0.0", "1.1.0"],
+      "description": "1.0.0 legacy fixtures (provenance optional until migrated); 1.1.0 requires provenance on every event"
     },
     "generated_at": {
       "type": "string",
@@ -28,7 +29,8 @@
     },
     "project": {
       "type": "string",
-      "const": "fencepost"
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "description": "MM-020-P0: live builds use resolve_project_name(); demo fixtures may use fencepost"
     },
     "meta": {
       "type": "object",
@@ -37,17 +39,40 @@
       "properties": {
         "github": {
           "type": "string",
-          "enum": ["ok", "error", "skipped", "rate_limited"]
+          "enum": ["ok", "error", "skipped", "rate_limited", "never_run"]
         },
         "ledger": {
           "type": "string",
-          "enum": ["ok", "error", "skipped"],
+          "enum": ["ok", "error", "skipped", "demo", "unavailable"],
           "description": "Ledger read status (path or gh data/ledger mirror)"
         },
         "ledger_last_entry_at": {
           "type": ["string", "null"],
           "format": "date-time",
           "description": "Latest dated ledger entry timestamp for the stale banner"
+        },
+        "ledger_error": {
+          "type": "string",
+          "description": "Human-readable ledger failure when meta.ledger is unavailable or error"
+        },
+        "events_source": {
+          "type": "string",
+          "description": "Optional live events source marker (MM-020)"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["demo", "live"],
+          "description": "MM-020i: server mode when snapshot was produced (demo fixtures vs live ingest)"
+        },
+        "project": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "description": "MM-020-P0: same as top-level project; UI reads meta.project first"
+        },
+        "unattributed_event_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Events with no resolved actor after strict attribution"
         }
       }
     },
@@ -71,8 +96,59 @@
       "type": "array",
       "items": { "$ref": "#/$defs/event" },
       "description": "Ledger lines that could not be fully classified; also mirrored as note events when applicable"
+    },
+    "groups": {
+      "type": "array",
+      "description": "Group rooms from config/groups.json (id, label, members)",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "members"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "members": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "groups_reason": {
+      "type": "string",
+      "description": "Present when groups is empty — explains missing config"
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "schema_version": { "const": "1.1.0" } },
+        "required": ["schema_version"]
+      },
+      "then": {
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                { "$ref": "#/$defs/event" },
+                { "required": ["provenance"] }
+              ]
+            }
+          },
+          "unparsed": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                { "$ref": "#/$defs/event" },
+                { "required": ["provenance"] }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
   "$defs": {
     "status": {
       "type": "string",
@@ -80,7 +156,16 @@
     },
     "nodeGroup": {
       "type": "string",
-      "enum": ["owner", "build", "qr", "radar"]
+      "enum": ["owner", "build", "qr", "radar", "hq", "historical"]
+    },
+    "groupId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Group id. Current roster uses owner, radar, and hq. build/qr/historical remain valid for retired identities and older snapshots."
+    },
+    "provenance": {
+      "type": "string",
+      "enum": ["observed", "agent-reported", "github-verified"]
     },
     "eventType": {
       "type": "string",
@@ -94,12 +179,13 @@
         "blocker",
         "ci",
         "note",
-        "unparsed"
+        "unparsed",
+        "message"
       ]
     },
     "edgeType": {
       "type": "string",
-      "enum": ["handoff", "verdict", "pr", "merge"]
+      "enum": ["handoff", "verdict", "pr", "merge", "message"]
     },
     "verdict": {
       "type": "string",
@@ -112,7 +198,14 @@
       "properties": {
         "method": {
           "type": "string",
-          "enum": ["signature", "ledger_owner", "unknown"]
+          "enum": [
+            "signature",
+            "ledger_owner",
+            "unknown",
+            "github_login",
+            "github_login_unmapped",
+            "network_from"
+          ]
         }
       }
     },
@@ -146,6 +239,11 @@
         "id": { "type": "string", "minLength": 1 },
         "label": { "type": "string", "minLength": 1 },
         "group": { "$ref": "#/$defs/nodeGroup" },
+        "groups": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/groupId" },
+          "description": "Full membership (one identity across groups). Optional on 1.0.0 fixtures."
+        },
         "status": { "$ref": "#/$defs/status" },
         "current_task": { "type": "string" },
         "last_activity_ts": {
@@ -236,7 +334,17 @@
           "format": "date-time",
           "description": "ISO 8601 with offset; ledger times parsed as America/Los_Angeles"
         },
-        "raw": { "type": "string" }
+        "raw": { "type": "string" },
+        "provenance": { "$ref": "#/$defs/provenance" },
+        "recipients": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Explicit recipients only — never invented"
+        },
+        "group": { "$ref": "#/$defs/groupId" },
+        "related_id": {
+          "type": ["string", "null"]
+        }
       }
     },
     "edge": {
@@ -246,7 +354,11 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "source": { "type": "string", "minLength": 1 },
-        "target": { "type": "string", "minLength": 1 },
+        "target": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Bot id, or group:{groupId} for untargeted group messages"
+        },
         "type": { "$ref": "#/$defs/edgeType" },
         "count": { "type": "integer", "minimum": 1 },
         "event_ids": {
@@ -254,6 +366,46 @@
           "items": { "type": "string", "minLength": 1 },
           "minItems": 1
         }
+      }
+    },
+    "networkEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Live collector / SSE payload (messages model). Not required on activity.json.",
+      "required": [
+        "id",
+        "ts",
+        "sender",
+        "group",
+        "type",
+        "summary",
+        "provenance"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "ts": { "type": "string", "format": "date-time" },
+        "sender": { "type": "string", "minLength": 1 },
+        "recipients": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Only when explicit — never invented"
+        },
+        "unknown_recipients": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Explicit recipient ids not found in config/bots.json"
+        },
+        "group": { "$ref": "#/$defs/groupId" },
+        "type": { "type": "string", "minLength": 1 },
+        "task_id": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/taskId" }]
+        },
+        "summary": {
+          "type": "string",
+          "description": "Sanitized short summary; never raw transcript"
+        },
+        "provenance": { "$ref": "#/$defs/provenance" },
+        "related_id": { "type": ["string", "null"] }
       }
     }
   }
