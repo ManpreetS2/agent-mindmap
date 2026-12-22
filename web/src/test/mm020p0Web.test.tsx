@@ -180,7 +180,7 @@ describe("Mindmap status bar refresh copy", () => {
     const onRefresh = vi.fn();
     const unhealthy = {
       ...baseActivity,
-      meta: { github: "error", ledger: "ok" },
+      meta: { github: "error", ledger: "ok", mode: "live" },
     };
     const statusBar = buildMindmapStatusBar({
       meta: unhealthy.meta as Activity["meta"],
