@@ -230,8 +230,8 @@ def test_poller_events_have_github_verified_and_stable_ids(tmp_path: Path) -> No
 
 
 def test_qa_mm020e_secret_raw_dropped_on_all_paths() -> None:
-    """QA-MM020e-1/2: secrets in title, review, comment, commit → drop; nowhere in output."""
-    from ingest.github_poller import GitHubPoller, _event
+    """QA-MM020e-1/2: secrets in title, review, comment, commit → hidden; nowhere in output."""
+    from ingest.github_poller import HIDDEN_SUMMARY, GitHubPoller, _event
 
     sk = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890ABCDEF"
     poller = GitHubPoller(bots=load_bots(), runner=MockGh(fail=True))
@@ -251,13 +251,12 @@ def test_qa_mm020e_secret_raw_dropped_on_all_paths() -> None:
     )
     # No network; commits/reviews will 404 via fail runner — still assert title path
     opened = [e for e in title_events if e.get("type") == "pr_opened"]
-    assert opened == []
+    assert [e["raw"] for e in opened] == [HIDDEN_SUMMARY]
     blob_title = json.dumps(title_events)
     assert sk not in blob_title
 
     # Direct _event with title-shaped raw
-    assert (
-        _event(
+    direct = _event(
             locator="t",
             etype="pr_opened",
             actor="architect",
@@ -269,8 +268,8 @@ def test_qa_mm020e_secret_raw_dropped_on_all_paths() -> None:
             raw=f"Opened pull request #1: feat {sk}",
             repo="ManpreetS2/fencepost",
         )
-        is None
-    )
+    assert direct["raw"] == HIDDEN_SUMMARY
+    assert sk not in json.dumps(direct)
 
     # --- Review body path ---
     rev_out = poller._review_events(
@@ -286,7 +285,7 @@ def test_qa_mm020e_secret_raw_dropped_on_all_paths() -> None:
         },
         set(),
     )
-    assert rev_out == []
+    assert [e["raw"] for e in rev_out] == [HIDDEN_SUMMARY]
     assert sk not in json.dumps(rev_out)
 
     # --- Comment body path ---
@@ -303,10 +302,10 @@ def test_qa_mm020e_secret_raw_dropped_on_all_paths() -> None:
         set(),
         kind="issue_comment",
     )
-    assert cmt_out == []
+    assert [e["raw"] for e in cmt_out] == [HIDDEN_SUMMARY]
     assert sk not in json.dumps(cmt_out)
 
-    # Email in comment also dropped
+    # Email in comment also hidden
     email = "alice@example.com"
     cmt_email = poller._comment_events(
         "ManpreetS2/fencepost",
@@ -321,7 +320,7 @@ def test_qa_mm020e_secret_raw_dropped_on_all_paths() -> None:
         set(),
         kind="review_comment",
     )
-    assert cmt_email == []
+    assert [e["raw"] for e in cmt_email] == [HIDDEN_SUMMARY]
     assert email not in json.dumps(cmt_email)
 
     # --- Commit subject path ---
@@ -339,7 +338,7 @@ def test_qa_mm020e_secret_raw_dropped_on_all_paths() -> None:
         },
         set(),
     )
-    assert push_out == []
+    assert [e["raw"] for e in push_out] == [HIDDEN_SUMMARY]
     assert sk not in json.dumps(push_out)
 
     # Clean paths still emit (sanitized raw only)

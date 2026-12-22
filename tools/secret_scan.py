@@ -83,6 +83,15 @@ def looks_like_secret(text: str) -> bool:
     return False
 
 
+def secret_spans(text: str) -> list[tuple[str, int, int]]:
+    """``(kind, start, end)`` of every denylist hit, as positions only."""
+    return [
+        (kind, m.start(), m.end())
+        for kind, cre in _COMPILED
+        for m in cre.finditer(text)
+    ]
+
+
 def secret_kinds() -> tuple[str, ...]:
     """Stable tuple of all kind labels (for tests / docs)."""
     return tuple(kind for kind, _, _ in _RULES)
