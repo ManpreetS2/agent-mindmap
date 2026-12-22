@@ -271,30 +271,50 @@ def _is_secret_text(text: str) -> bool:
     return _looks_like_secret(text) or _looks_like_secret(" ".join(text.split()))
 
 
-def _task_id_outside_secrets(text: str) -> str | None:
-    """First task id in ``text`` that is clearly not part of a secret."""
+# After these the secret value is still to come, maybe on the next line.
+_VALUE_FOLLOWS_RE = re.compile(
+    r"(?:[:=]|(?<![A-Za-z0-9_-])(?:basic|bearer|token|api-?key|key|bot|digest"
+    r"|negotiate|ntlm|oauth|sso-key|ssws|splunk|geniekey))$",
+    re.IGNORECASE,
+)
+
+
+def _secret_regions(text: str) -> list[tuple[str, int, int]]:
+    """``(kind, start, end)`` of every stretch of ``text`` that may be secret."""
     from tools.secret_scan import secret_spans
 
-    regions: list[tuple[int, int]] = []
+    regions: list[tuple[str, int, int]] = []
+    covered: dict[str, int] = {}  # where each kind's last region ended
     for kind, start, end in secret_spans(text):
         while start and not text[start - 1].isspace():
             start -= 1
-        if kind in {"bearer", "authorization"}:
+        if kind in {"bearer", "authorization"} and end <= covered.get(kind, 0):
+            end = covered[kind]  # already followed to its end
+        elif kind in {"bearer", "authorization"}:
             # The value may be more than the match: take the rest of its line,
-            # and the next one while that ends like a label ("token:").
-            line_end = re.compile(r"[^\n]*").match(text, end)
-            end = line_end.end()
-            while text[start:end].rstrip().endswith((":", "=")):
+            # and the next one while that ends like a label ("token:") or an
+            # auth scheme ("Basic").
+            end = re.compile(r"[^\n]*").match(text, end).end()
+            tail = text[start:end].rstrip()
+            while _VALUE_FOLLOWS_RE.search(tail[-16:]):
                 more = re.compile(r"\s*[^\n]*").match(text, end)
                 if more.end() == end:
                     break
+                tail = more.group().rstrip() or tail
                 end = more.end()
+            covered[kind] = end
         else:
             while end < len(text) and not text[end].isspace():
                 end += 1
-        regions.append((start, end))
+        regions.append((kind, start, end))
+    return regions
+
+
+def _task_id_outside_secrets(text: str) -> str | None:
+    """First task id in ``text`` that is clearly not part of a secret."""
+    regions = _secret_regions(text)
     for m in TASK_ID_RE.finditer(text):
-        if all(m.end() <= start or m.start() >= end for start, end in regions):
+        if all(m.end() <= start or m.start() >= end for _, start, end in regions):
             return m.group(1)
     return None
 

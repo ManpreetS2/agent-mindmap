@@ -559,6 +559,17 @@ class LiveDaemon:
     def health(self) -> HealthState:
         with self._lock:
             gh = self._gh or self._last_good_gh
+            # By id: a PR event is also in the network log.
+            shown = [
+                *(self._ledger.events if self._ledger else []),
+                *(gh.events if gh else []),
+            ]
+            hidden = {e.get("id") for e in shown if e.get("raw") == HIDDEN_SUMMARY}
+            hidden.update(
+                e.get("id")
+                for e in self._event_log.events_after(None)
+                if e.get("summary") == HIDDEN_SUMMARY
+            )
             return HealthState(
                 mode=self.server_mode(),
                 last_ledger_poll=self._health.last_ledger_poll,
@@ -570,9 +581,7 @@ class LiveDaemon:
                 github_status=self._health.github_status,
                 network_event_count=self._event_log.count(),
                 dropped_network_events=self._event_log.dropped_count(),
-                hidden_events=sum(
-                    e.get("raw") == HIDDEN_SUMMARY for e in (gh.events if gh else [])
-                ),
+                hidden_events=len(hidden),
                 errors=list(self._health.errors),
             )
 

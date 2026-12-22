@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +18,8 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .attribute import TASK_ID_RE as TASK_ID_ANY
+from .attribute import extract_verdict
+from .github_poller import HIDDEN_SUMMARY, _secret_regions
 
 TZ = ZoneInfo("America/Los_Angeles")
 UNDATED_SOURCE_TIME = "1970-01-01T00:00:00-08:00"
@@ -140,6 +143,13 @@ EVENT_TYPES = frozenset(
 
 # Back-compat alias used by tests.
 STRUCTURED_RE = STRUCTURED_ISO_RE
+
+
+# Stands in for secret text. Carries the line number, so that event ids differ
+# between hidden lines without being derived from what was hidden.
+_HIDDEN_MARK_RE = re.compile(r"\[mindmap-hidden:\d+\]")
+# Lines that start a new entry, row or heading. A secret does not run into one.
+_ENTRY_START_RE = re.compile(r"^[ \t]*(?:\||#{1,6}[ \t]|[-*][ \t])", re.MULTILINE)
 
 
 @dataclass
@@ -410,6 +420,195 @@ def resolve_target_from_text(
     return None
 
 
+def _ledger_secret_regions(text: str) -> list[tuple[int, int]]:
+    """
+    Secret stretches of the ledger, sorted and not overlapping.
+
+    Each entry is searched with its continuation lines only, so that prose such
+    as "standard bearer" cannot reach into the next one. An entry that holds a
+    secret is caught by its own search.
+    """
+    starts = sorted({0, *(m.start() for m in _ENTRY_START_RE.finditer(text))})
+    found: list[tuple[int, int]] = []
+    key_end = 0
+    for begin, stop in zip(starts, [*starts[1:], len(text)]):
+        for kind, start, end in _secret_regions(text[begin:stop]):
+            start, end = start + begin, end + begin
+            if kind == "private_key":
+                if start < key_end:  # a header inside a body already taken
+                    end = key_end
+                else:
+                    end = key_end = _private_key_end(text, end)
+            found.append((start, end))
+    regions: list[tuple[int, int]] = []
+    for start, end in sorted(found):
+        if regions and start < regions[-1][1]:
+            regions[-1] = (regions[-1][0], max(end, regions[-1][1]))
+        else:
+            regions.append((start, end))
+    return regions
+
+
+def _private_key_end(text: str, header_end: int) -> int:
+    """The body follows its header on lines that match nothing themselves."""
+    line_re = re.compile(r"[^\n]*")
+    first = line_re.match(text, header_end)
+    end = position = first.end()
+    if "-----END" in first.group():
+        return end
+    while position < len(text):
+        line = line_re.match(text, position + 1)
+        if _ENTRY_START_RE.match(text, line.start()):
+            break
+        end = line.start() + len(line.group().rstrip())
+        if "-----END" in line.group():
+            break
+        position = line.end()
+    return end
+
+
+def scrub_ledger_text(text: str, bots: list[dict[str, Any]] | None = None) -> str:
+    """
+    Replace secret-like ledger text before it is parsed, cached or shown.
+
+    Line numbers and line layout are kept, along with what tasks and events are
+    built from: timestamps, bot names, task ids, status, verdict, PR and sha.
+    """
+    regions = _ledger_secret_regions(text)
+    if not regions:
+        return text
+    bot_list = bots if bots is not None else load_bots_config()
+    aliases = _alias_map(bot_list)
+    names = {b["id"]: b["display_name"] for b in bot_list}
+
+    region_starts = [r_start for r_start, _ in regions]
+
+    def hit(start: int, end: int) -> bool:
+        # Regions do not overlap: only the last one starting before ``end`` counts.
+        i = bisect_left(region_starts, end) - 1
+        return i >= 0 and regions[i][1] > start
+
+    def outside(start: int, end: int) -> str:
+        return "".join(" " if hit(i, i + 1) else text[i] for i in range(start, end))
+
+    def task_id(start: int, end: int) -> str | None:
+        for m in TASK_ID_ANY.finditer(text, start, end):
+            if not hit(m.start(), m.end()):
+                return m.group(1)
+        return None
+
+    def bot_name(start: int, end: int, mark: str) -> str:
+        bot_id = resolve_actor(" ".join(outside(start, end).split()), aliases)
+        return names[bot_id] if bot_id else mark
+
+    def body(start: int, end: int, mark: str) -> str:
+        whole, safe = text[start:end], outside(start, end)
+        parts = [mark]
+        verdict = extract_verdict(whole)
+        if verdict:
+            parts.append(verdict)
+        if BLOCKED_RE.search(whole):
+            parts.append("BLOCKED")
+        prs = extract_prs(safe)
+        if prs:
+            repo = extract_repo_for_pr(safe, pr=prs[0])
+            prefix = "agent-mindmap " if repo == _NAMED_REPO_MAP["agent-mindmap"] else ""
+            parts.append(f"{prefix}PR #{prs[0]}")
+        sha = SHA_RE.search(safe)
+        if sha:
+            parts.append(f"merged as {sha.group(1)}")
+        task = task_id(start, end)
+        if task:
+            parts.append(task)
+        # Last: the target patterns expect nothing after the name.
+        target = resolve_target_from_text(safe, aliases)
+        if target:
+            handoff = HANDOFF_RE.search(safe)
+            phrase = handoff.group(0).lower() if handoff else ""
+            verb = "->"
+            if phrase:
+                verb = "handed to" if "handed" in phrase else "assigned to"
+            parts.append(f"{verb} {names[target]}")
+        return " ".join(parts)
+
+    def cell(name: str, start: int, end: int, mark: str) -> str:
+        value = text[start:end]
+        if name == "text":
+            return body(start, end, mark)
+        if name == "actor":
+            return bot_name(start, end, "UNKNOWN")  # must not break NOTE_RE
+        if name == "owner":
+            return bot_name(start, end, mark)
+        if name == "etype":
+            return "note"
+        if name == "task":
+            return task_id(start, end) or mark
+        if name == "project_col":
+            prefix, colon, _ = value.partition(":")
+            if colon and not hit(start, start + len(prefix) + 1):
+                return f"{prefix}: {mark}"
+        if name == "status":
+            status = normalize_status(value)
+            if status != "UNKNOWN":
+                mark += f" {'PLANNED' if status == 'IDLE' else status}"
+        if name in {"status", "evidence"}:
+            mark += "".join(f" PR #{n}" for n in extract_prs(outside(start, end)))
+        return mark
+
+    out: list[str] = []
+    offset = 0
+    for number, line in enumerate(text.splitlines(keepends=True), start=1):
+        content = line.splitlines()[0]
+        start, end = offset, offset + len(content)
+        offset += len(line)
+        if not hit(start, end):
+            out.append(line)
+            continue
+        newline = line[len(content) :]
+        mark = f"[mindmap-hidden:{number}]"
+        stripped = content.strip()
+        base = start + len(content) - len(content.lstrip())
+        match = TABLE_ROW_RE.match(stripped)
+        if match and (
+            not is_valid_task_id(match.group("id").strip())
+            or hit(base + match.start("id"), base + match.end("id"))
+        ):
+            match = None
+        match = (
+            match
+            or STRUCTURED_ISO_RE.match(stripped)
+            or STRUCTURED_PDT_RE.match(stripped)
+            or NOTE_RE.match(stripped)
+        )
+        if match:
+            pieces, done = [], 0
+            for name in match.re.groupindex:
+                a, b = match.span(name)
+                if a < 0 or not hit(base + a, base + b):
+                    continue
+                pieces += [stripped[done:a], cell(name, base + a, base + b, mark)]
+                done = b
+            shown = "".join(pieces) + stripped[done:]
+            # Only the actor or type was hidden: mark the event all the same.
+            if match.re is not TABLE_ROW_RE and pieces and mark not in shown:
+                shown += f" {mark}"
+            out.append(shown + newline)
+            continue
+        i = bisect_left(region_starts, start) - 1
+        continued = i >= 0 and regions[i][1] > start
+        if continued and not _ENTRY_START_RE.match(content):
+            out.append(newline)  # the rest of a secret already marked above
+            continue
+        heading = "# " if HEADING_RE.match(stripped) else ""
+        task = task_id(start, end)
+        out.append(heading + mark + (f" {task}" if task else "") + newline)
+    return "".join(out)
+
+
+def _shown(value: str) -> str:
+    return _HIDDEN_MARK_RE.sub(HIDDEN_SUMMARY, value)
+
+
 def _is_structural(line: str) -> bool:
     s = line.strip()
     if not s:
@@ -454,7 +653,7 @@ def _make_event(
         "attribution": {"method": attribution_method},
         "source_url": source_url,
         "source_time": source_time,
-        "raw": raw,
+        "raw": HIDDEN_SUMMARY if _HIDDEN_MARK_RE.search(raw) else raw,
     }
     if extra:
         for key in ("pr", "repo", "sha", "verdict"):
@@ -494,11 +693,11 @@ def _record_unparsed(
         source_url=source_url,
         attribution_method="unknown",
     )
-    note_evt["id"] = event_id("ledger", f"note:{stripped}")
     # Surface reason in note raw prefix for schema-visible diagnostics without
     # inventing fields (additionalProperties: false on Event).
-    note_evt["raw"] = f"[{reason}] {stripped}"
-    note_evt["id"] = event_id("ledger", f"note:{note_evt['raw']}")
+    note_raw = f"[{reason}] {stripped}"
+    note_evt["id"] = event_id("ledger", f"note:{note_raw}")
+    note_evt["raw"] = HIDDEN_SUMMARY if _HIDDEN_MARK_RE.search(stripped) else note_raw
 
     result.unparsed_lines.append(stripped)
     result.unparsed_reasons.append(reason)
@@ -569,7 +768,7 @@ def parse_ledger(
     result = LedgerParseResult(source_url=source_url)
     seen_event_ids: set[str] = set()
 
-    for raw_line in text.splitlines():
+    for raw_line in scrub_ledger_text(text, bot_list).splitlines():
         line = raw_line.rstrip("\n")
         if _is_structural(line):
             continue
@@ -596,10 +795,10 @@ def parse_ledger(
             owner = table_m.group("owner").strip()
             task = {
                 "id": task_id,
-                "title": project_col,
+                "title": _shown(project_col),
                 "project": derive_project_name(project_col, task_id),
-                "owner": owner,
-                "status_raw": status_raw,
+                "owner": _shown(owner),
+                "status_raw": _shown(status_raw),
                 "status": normalize_status(status_raw),
                 "prs": extract_prs(status_raw, evidence),
                 "source_url": f"{source_url}#{task_id}",
