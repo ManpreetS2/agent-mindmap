@@ -628,6 +628,8 @@ class LiveDaemon:
         with self._lock:
             gh_status = self._health.github_status
             ledger_status = self._meta_ledger
+            if self._health.ledger_status == "never_run":
+                ledger_status = None  # not read yet, so not an outage
         fallback = empty_live_activity_bytes(
             self.bots,
             generated_at=_iso_now(self.clock),
@@ -1005,6 +1007,8 @@ class LiveDaemon:
                     next_events = now + self.events_poll_sec
                     if events_changed and not first_pass:
                         self._guarded(self.maybe_rebuild)
+                if self._stop.is_set():
+                    break  # a half-polled pass must not replace the saved snapshot
                 if first_pass or self._activity_bytes is None:
                     self._guarded(self.maybe_rebuild)
                     first_pass = False

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import ingest.live as live
+from ingest.attribute import load_bots
 from tests.test_github_poller import MockGh
 
 LEDGER = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "ledger-sample.md"
@@ -76,6 +77,7 @@ def test_serves_before_first_github_poll_finishes(
         else:
             assert first["events"] == []
             assert first["meta"]["github"] == "never_run"
+            assert "ledger" not in first["meta"]  # not read yet: no outage
 
         release.set()
         deadline = time.monotonic() + 15
@@ -94,3 +96,37 @@ def test_serves_before_first_github_poll_finishes(
         if servers:
             servers[0].shutdown()
         thread.join(timeout=15)
+
+
+def test_stop_during_first_poll_keeps_saved_snapshot(tmp_path: Path) -> None:
+    ledger = tmp_path / "task-ledger.md"
+    shutil.copy(LEDGER, ledger)
+    activity = tmp_path / "activity.json"
+    saved = json.dumps({"meta": {"mode": "live"}, "events": [{"id": "saved"}]})
+    activity.write_text(saved, encoding="utf-8")
+    polling, release = threading.Event(), threading.Event()
+
+    def interrupted_gh(args: list[str], **_kwargs: object):
+        polling.set()
+        release.wait(timeout=30)
+        return MockGh(fail=True)(args)  # the signal took gh down too
+
+    daemon = live.LiveDaemon(
+        ledger_path=ledger,
+        activity_path=activity,
+        static_dir=tmp_path,
+        cache_dir=tmp_path / "cache",
+        bots=load_bots(),
+        github_runner=interrupted_gh,
+        events_source="off",
+    )
+    daemon.start_polling()
+    assert polling.wait(timeout=5)
+    stopper = threading.Thread(target=daemon.stop_polling)
+    stopper.start()
+    assert daemon._stop.wait(timeout=5)
+    release.set()
+    stopper.join(timeout=10)
+    daemon._poll_thread.join(timeout=10)
+    assert not daemon._poll_thread.is_alive()
+    assert activity.read_text(encoding="utf-8") == saved

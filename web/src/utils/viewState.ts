@@ -75,7 +75,8 @@ export function sourceUnavailableMessage(meta: ActivityMeta): string | null {
   const ledger = extended.ledger as string | undefined;
   const github = extended.github as string | undefined;
   const ledgerBad = !isLedgerSourceHealthy(ledger);
-  const githubBad = !isGithubSourceHealthy(github);
+  // never_run is the normal state until the first poll finishes (#57).
+  const githubBad = github !== "never_run" && !isGithubSourceHealthy(github);
   if (!ledgerBad && !githubBad) return null;
   const parts = ["SOURCE UNAVAILABLE"];
   if (ledgerBad) {
