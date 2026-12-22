@@ -54,6 +54,7 @@ Python 3.12+ and Node 20+ recommended.
 
 ```bash
 # Python (schema validation + ingest tests)
+python3 -m venv .venv && source .venv/bin/activate   # system Pythons may refuse pip install
 python3 -m pip install -e ".[dev]"
 
 # Shared TypeScript types
@@ -282,12 +283,14 @@ daemon: `fetch_events_from_gh(repo, branch="data/events") -> list[dict]`.
 
 ## Tests
 
+Delete `web/public/activity.json` first if you have built one; it makes one test fail.
+
 ```bash
 make test
 # or separately:
 python3 -m pytest -q
-cd web && npm test
-npm run typecheck && cd web && npm run typecheck
+(cd web && npm test)
+npm run typecheck && (cd web && npm run typecheck)
 ```
 
 MM-008 integration: `tests/test_integration.py`.  
