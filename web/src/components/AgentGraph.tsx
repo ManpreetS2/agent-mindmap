@@ -8,7 +8,7 @@ import {
   useEdgesState,
   useNodesState,
   type Node as FlowNode,
-  type NodeChange,
+  type NodeChangeset,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { motion, useReducedMotion } from "motion/react";
@@ -224,8 +224,11 @@ export function AgentGraph({
   }, [builtEdges, setEdges]);
 
   const handleNodesChange = useCallback(
-    (changes: NodeChange[]) => {
-      draggedIdsRef.current = collectDraggedIds(changes, draggedIdsRef.current);
+    (changes: NodeChangeset) => {
+      draggedIdsRef.current = collectDraggedIds(
+        changes.toArray(),
+        draggedIdsRef.current,
+      );
       onNodesChange(changes);
     },
     [onNodesChange],
@@ -262,7 +265,11 @@ export function AgentGraph({
         nodesConnectable={false}
         elementsSelectable={true}
         fitView
-        fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
+        // Same margin as the old numeric padding of 0.15.
+        fitViewOptions={{ padding: "6.52%", maxZoom: 1 }}
+        // The controls and minimap were designed against the light defaults.
+        forceColorMode="light"
+        elevateEdgesOnSelect={false}
         minZoom={0.35}
         maxZoom={1.5}
         proOptions={{ hideAttribution: true }}

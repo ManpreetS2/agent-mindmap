@@ -323,6 +323,11 @@
   box-shadow: inset 0 0 48px -24px color-mix(in srgb, hsl(187 92% 55%) 22%, transparent);
 }
 
+/* React Flow 13 gives the control buttons their own text color; keep ours. */
+.agent-graph .react-flow__controls-button {
+  color: inherit;
+}
+
 .group-frame-layer {
   overflow: visible;
   pointer-events: none;
@@ -740,6 +745,11 @@
 
 .view-toggle[aria-pressed="true"] {
   border-color: var(--accent);
+}
+
+/* Utility classes no longer outrank this file, so the hover tint is set here. */
+.view-toggle:hover {
+  background: hsl(var(--tw-accent) / 0.2);
 }
 
 .timestamp-stale {
