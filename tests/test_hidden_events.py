@@ -6,7 +6,9 @@ import json
 import shutil
 from pathlib import Path
 
-from ingest.github_poller import ETagCache, poll_github
+import pytest
+
+from ingest.github_poller import ETagCache, _scrub_text, poll_github
 from ingest.live import LiveDaemon
 from ingest.attribute import load_bots
 from tests.test_github_poller import MockGh, _single_pr_mapping
@@ -137,3 +139,43 @@ def test_text_cached_by_an_older_version_is_scrubbed(tmp_path: Path) -> None:
     assert reread.get(path)[0] == 'W/"a"'
     assert "alice" not in json.dumps(reread.get(path)[1])
     assert reread.get(ledger)[1] == "owner alice@example.com"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Bearer\n\nZQ-123",
+        "Bearer \n \n\t\nZQ-123 then",
+        "Authorization:\n\nToken ZQ-123",
+        "Authorization: Basic ZQ-123",
+        "Bearer token:\n\nZQ-123",
+        "Bearer ZQ-123",
+        "mail ZQ-123@example.com",
+        "key ghp_abc_ZQ-123",
+        "-----BEGIN PRIVATE KEY-----\n\nZQ-123",
+    ],
+)
+def test_task_id_that_may_be_part_of_a_secret_is_dropped(text: str) -> None:
+    assert "ZQ-123" not in _scrub_text(text, load_bots())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "MM-020: ask alice@example.com",
+        "ask alice@example.com about MM-020",
+        "MM-020 rotate Bearer tokens",
+        "Bearer tokens\nMM-020",
+    ],
+)
+def test_task_id_clearly_outside_the_secret_is_kept(text: str) -> None:
+    assert _scrub_text(text, load_bots()).endswith(" MM-020")
+
+
+def test_hidden_title_keeps_task_id_on_the_other_events(tmp_path: Path) -> None:
+    mapping = _mapping()
+    pr = mapping[f"repos/{REPO}/pulls?state=all&per_page=100"][0]
+    pr["title"], pr["body"] = "MM-020: mail alice@example.com", ""
+    result = poll_github(cache_dir=tmp_path, runner=MockGh(mapping), repos=(REPO,))
+    assert {e["task_id"] for e in result.events} == {"MM-020"}
+    _assert_clean(json.dumps(result.events))

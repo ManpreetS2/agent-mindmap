@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 from .actor_resolve import resolve_pr_lane_actor, signature_at_start
 from .attribute import (
     extract_task_id,
+    TASK_ID_RE,
     extract_verdict,
     load_bots,
 )
@@ -270,10 +271,38 @@ def _is_secret_text(text: str) -> bool:
     return _looks_like_secret(text) or _looks_like_secret(" ".join(text.split()))
 
 
+def _task_id_outside_secrets(text: str) -> str | None:
+    """First task id in ``text`` that is clearly not part of a secret."""
+    from tools.secret_scan import secret_spans
+
+    regions: list[tuple[int, int]] = []
+    for kind, start, end in secret_spans(text):
+        while start and not text[start - 1].isspace():
+            start -= 1
+        if kind in {"bearer", "authorization"}:
+            # The value may be more than the match: take the rest of its line,
+            # and the next one while that ends like a label ("token:").
+            line_end = re.compile(r"[^\n]*").match(text, end)
+            end = line_end.end()
+            while text[start:end].rstrip().endswith((":", "=")):
+                more = re.compile(r"\s*[^\n]*").match(text, end)
+                if more.end() == end:
+                    break
+                end = more.end()
+        else:
+            while end < len(text) and not text[end].isspace():
+                end += 1
+        regions.append((start, end))
+    for m in TASK_ID_RE.finditer(text):
+        if all(m.end() <= start or m.start() >= end for start, end in regions):
+            return m.group(1)
+    return None
+
+
 def _scrub_text(text: str, bots: list[dict[str, Any]], *, key: str = "") -> str:
     """
     Replace secret-like ``text``, keeping only what attribution needs: a leading
-    roster signature, the verdict word, and a task id from an unaffected line.
+    roster signature, the verdict word, and a task id outside the secret.
     """
     if not _is_secret_text(text):
         return text
@@ -298,14 +327,9 @@ def _scrub_text(text: str, bots: list[dict[str, Any]], *, key: str = "") -> str:
     verdict = extract_verdict(text)
     if verdict:
         parts.append(verdict)
-    for prev, line in zip([""] + lines, lines):
-        # "Bearer" / "Authorization:" can end one line and the value start the next.
-        if _is_secret_text(f"{prev}\n{line}"):
-            continue
-        task_id = extract_task_id(line)
-        if task_id:
-            parts.append(task_id)
-            break
+    task_id = _task_id_outside_secrets(text)
+    if task_id:
+        parts.append(task_id)
     return " ".join(parts)
 
 
