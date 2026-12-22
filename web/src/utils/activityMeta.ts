@@ -4,6 +4,7 @@ import type { Activity, ActivityMeta } from "@shared/types";
 export interface MindmapActivityMeta extends ActivityMeta {
   project?: string;
   ledger_error?: string;
+  mode?: "demo" | "live";
 }
 
 export function asMindmapMeta(meta: ActivityMeta): MindmapActivityMeta {

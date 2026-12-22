@@ -45,7 +45,7 @@ import {
   orderedTimelineFocusItems,
 } from "../utils/timelineKeyboard";
 import { MindmapStatusBar } from "../components/MindmapStatusBar";
-import { displayProject } from "../utils/activityMeta";
+import { asMindmapMeta, displayProject } from "../utils/activityMeta";
 import type { MindmapStatusBarModel } from "../utils/refreshFlow";
 import {
   isActivityEmpty,
@@ -74,8 +74,10 @@ export function MindmapView({
   statusPulseNodeIds,
   statusBar = { segments: [], retryDisabled: false, showRetry: false },
 }: MindmapViewProps) {
-  const defaultList = useResponsiveListDefault();
-  const [listView, setListView] = useState(initialListView ?? defaultList);
+  // Phone width hides the graph (responsive.css), so the list is the only view.
+  const narrow = useResponsiveListDefault();
+  const [listChosen, setListView] = useState(initialListView ?? false);
+  const listView = narrow || listChosen;
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
   const [filters, setFilters] = useState<TimelineFilterState>(EMPTY_FILTERS);
@@ -249,16 +251,18 @@ export function MindmapView({
           </span>
         </div>
         <div className="app-header__actions">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="view-toggle"
-            aria-pressed={listView}
-            onClick={() => setListView((v) => !v)}
-          >
-            {listView ? "Graph view" : "List view"}
-          </Button>
+          {!narrow && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="view-toggle"
+              aria-pressed={listView}
+              onClick={() => setListView((v) => !v)}
+            >
+              {listView ? "Graph view" : "List view"}
+            </Button>
+          )}
         </div>
         <div className="app-header__meta">
           <span className="app-header__handoffs" aria-label="Handoff edge count">
@@ -282,7 +286,8 @@ export function MindmapView({
       {statusBar.showRetry && (
         <MindmapStatusBar
           segments={statusBar.segments}
-          onRetry={onRefresh}
+          // The demo server refuses POST /refresh, so offer no Retry there.
+          onRetry={asMindmapMeta(activity.meta).mode === "demo" ? undefined : onRefresh}
           retryDisabled={statusBar.retryDisabled}
         />
       )}

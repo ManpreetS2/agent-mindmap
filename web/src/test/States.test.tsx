@@ -18,6 +18,22 @@ import { renderMindmap } from "./renderMindmap";
 const STALE_NOW = new Date("2026-10-20T12:00:00-07:00").getTime();
 
 describe("UI states (MM-007)", () => {
+  it("demo mode shows the source banner without a Retry the server refuses", () => {
+    const data = {
+      ...(partialSkipped as unknown as Activity),
+      meta: { ...partialSkipped.meta, mode: "demo" },
+    } as unknown as Activity;
+    renderMindmap(
+      <MindmapView
+        activity={data}
+        onRefresh={() => {}}
+        statusBar={{ segments: ["GitHub: skipped"], retryDisabled: false, showRetry: true }}
+      />,
+    );
+    expect(screen.getByText("GitHub: skipped")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
   it("loading view shows ledger + GitHub message and skeletons", () => {
     render(<MindmapLoadingView />);
     expect(screen.getByText(/Reading ledger and GitHub/i)).toBeInTheDocument();
