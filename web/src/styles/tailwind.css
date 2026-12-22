@@ -1,8 +1,24 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+/* React Flow's styles sit in its own layer. It must rank above the base reset. */
+@layer theme, base, xyflow, components, utilities;
+
+@import "tailwindcss" source(none);
+@source "../../index.html";
+@source "../**/*.{ts,tsx}";
+@config "../../tailwind.config.js";
+
+/* Keep the v3 behaviour: hover styles also apply on touch screens. */
+@custom-variant hover (&:hover);
 
 @layer base {
+  /* The v3 default border color. */
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: #e5e7eb;
+  }
+
   :root {
     --tw-background: 222 47% 6%;
     --tw-foreground: 210 40% 96%;

@@ -14,7 +14,7 @@ export function CommandCenterShell({ children }: CommandCenterShellProps) {
         aria-hidden="true"
       >
         <AnimatedGridPattern className="h-full w-full opacity-[0.45] motion-reduce:opacity-30" />
-        <div className="absolute inset-0 bg-gradient-to-b from-neon-violet/10 via-transparent to-neon-cyan/5" />
+        <div className="absolute inset-0 bg-linear-to-b/srgb from-neon-violet/10 via-transparent to-neon-cyan/5" />
       </div>
       <div className="relative z-[1] flex min-h-0 flex-1 flex-col pt-0">{children}</div>
     </div>
