@@ -628,6 +628,8 @@ class LiveDaemon:
         with self._lock:
             gh_status = self._health.github_status
             ledger_status = self._meta_ledger
+            if self._health.ledger_status == "never_run":
+                ledger_status = None  # not read yet, so not an outage
         fallback = empty_live_activity_bytes(
             self.bots,
             generated_at=_iso_now(self.clock),
@@ -982,6 +984,9 @@ class LiveDaemon:
             return
 
         def loop() -> None:
+            # The first pass rebuilds once, after every source has been polled,
+            # so a partial snapshot never replaces the saved one (#57).
+            first_pass = True
             next_ledger = self.clock()
             next_gh = self.clock()
             next_events = self.clock()
@@ -990,20 +995,23 @@ class LiveDaemon:
                 if now >= next_ledger:
                     changed = self._guarded(self.poll_ledger_once)
                     next_ledger = now + self.ledger_poll_sec
-                    if changed:
+                    if changed and not first_pass:
                         self._guarded(self.maybe_rebuild)
                 if now >= next_gh:
                     changed = self._guarded(self.poll_github_once)
                     next_gh = now + self.gh_poll_sec
-                    if changed:
+                    if changed and not first_pass:
                         self._guarded(self.maybe_rebuild)
                 if now >= next_events:
                     events_changed = self._guarded(self.poll_events_once)
                     next_events = now + self.events_poll_sec
-                    if events_changed:
+                    if events_changed and not first_pass:
                         self._guarded(self.maybe_rebuild)
-                if self._activity_bytes is None:
+                if self._stop.is_set():
+                    break  # a half-polled pass must not replace the saved snapshot
+                if first_pass or self._activity_bytes is None:
                     self._guarded(self.maybe_rebuild)
+                    first_pass = False
                 wait = min(
                     max(0.0, next_ledger - self.clock()),
                     max(0.0, next_gh - self.clock()),
@@ -1692,8 +1700,9 @@ def main(argv: list[str] | None = None) -> int:
         daemon.bootstrap_demo()
     else:
         daemon._load_activity_from_disk()
-        daemon.run_poll_cycle()
-        daemon.start_polling()
+        # Without a saved snapshot this stores the empty page now, before the
+        # poll thread exists, so it can never overwrite a real build.
+        daemon.activity_bytes_for_serve()
 
     try:
         httpd = create_http_server(daemon, port=args.port)
@@ -1707,6 +1716,8 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
+    # The first GitHub download can take minutes: serve while it runs (#57).
+    daemon.start_polling()  # no-op in demo mode
 
     host, port = httpd.server_address
     if args.demo:

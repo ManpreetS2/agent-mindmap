@@ -52,7 +52,7 @@ def empty_live_activity_bytes(
     *,
     generated_at: str,
     meta_github: str = "never_run",
-    meta_ledger: str = "unavailable",
+    meta_ledger: str | None = "unavailable",
     meta_ledger_error: str | None = None,
 ) -> bytes:
     """Minimal live-mode snapshot when rebuild cannot run (no demo mixing)."""
@@ -79,6 +79,8 @@ def empty_live_activity_bytes(
         "edges": [],
         "unparsed": [],
     }
+    if meta_ledger is None:
+        del doc["meta"]["ledger"]
     if meta_ledger_error and meta_ledger in {"unavailable", "error"}:
         doc["meta"]["ledger_error"] = meta_ledger_error
     return (json.dumps(doc, indent=2, sort_keys=False) + "\n").encode("utf-8")

@@ -6,7 +6,10 @@ import { createSseTransport } from "../data/activityTransport";
 import { MindmapView } from "../views/MindmapView";
 import { StatusPill } from "../components/StatusPill";
 import { displayProject } from "../utils/activityMeta";
-import { sourceUnavailableMessage } from "../utils/viewState";
+import {
+  partialGithubBanner,
+  sourceUnavailableMessage,
+} from "../utils/viewState";
 import { renderMindmap } from "./renderMindmap";
 import {
   buildMindmapStatusBar,
@@ -68,6 +71,12 @@ describe("MM-020-P0 web contract", () => {
     } as unknown as Activity["meta"]);
     expect(msg).toMatch(/SOURCE UNAVAILABLE/i);
     expect(msg).toMatch(/ledger not found/);
+  });
+
+  it("waiting for the first GitHub poll is not an outage", () => {
+    const meta = { github: "never_run" } as unknown as Activity["meta"];
+    expect(sourceUnavailableMessage(meta)).toBeNull();
+    expect(partialGithubBanner(meta)).toMatch(/waiting for first poll/);
   });
 
   it("missing meta ledger/github does not show source unavailable", () => {

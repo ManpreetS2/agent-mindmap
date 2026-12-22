@@ -159,6 +159,7 @@ make live
 ```
 
 - Ledger: `--ledger PATH` / `MINDMAP_LEDGER`, or `--ledger-source gh` for the allowlisted `data/ledger` mirror (same fetcher as `make refresh-gh-ledger`).
+- Startup: the page is served right away with the last saved `activity.json`, or an empty page if there is none, and updates when the first poll finishes.
 - Poll intervals: `--ledger-poll-sec` / `--gh-poll-sec`, or `MINDMAP_LEDGER_POLL_SEC` / `MINDMAP_GH_POLL_SEC` (defaults 30s / 60s).
 - Endpoints: `/` (static `web/dist`), `/activity.json` (ETag + `If-None-Match` → 304), `/healthz` (poll timestamps + errors).
 - GitHub: same read-only `gh api` allowlist as ingest; no tokens stored or logged.
