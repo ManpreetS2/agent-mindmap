@@ -45,7 +45,7 @@ import {
   orderedTimelineFocusItems,
 } from "../utils/timelineKeyboard";
 import { MindmapStatusBar } from "../components/MindmapStatusBar";
-import { displayProject } from "../utils/activityMeta";
+import { asMindmapMeta, displayProject } from "../utils/activityMeta";
 import type { MindmapStatusBarModel } from "../utils/refreshFlow";
 import {
   isActivityEmpty,
@@ -286,7 +286,8 @@ export function MindmapView({
       {statusBar.showRetry && (
         <MindmapStatusBar
           segments={statusBar.segments}
-          onRetry={onRefresh}
+          // The demo server refuses POST /refresh, so offer no Retry there.
+          onRetry={asMindmapMeta(activity.meta).mode === "demo" ? undefined : onRefresh}
           retryDisabled={statusBar.retryDisabled}
         />
       )}
