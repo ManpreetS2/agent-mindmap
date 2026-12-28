@@ -18,7 +18,7 @@
     "clsx": "^2.1.1",
     "motion": "^12.43.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react-dom": "^19.3.1",
     "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
@@ -28,7 +28,7 @@
     "@testing-library/user-event": "^14.6.15",
     "@types/dagre": "^0.7.54",
     "@types/react": "^18.3.12",
-    "@types/react-dom": "^18.3.1",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.3",
     "axe-core": "^4.14.1",
     "jsdom": "^25.0.1",
